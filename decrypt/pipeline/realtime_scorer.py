@@ -100,13 +100,24 @@ class RealTimeScorer:
         risk_csv = self.model_dir / "risk_scores.csv"
 
         # 1. Load Transformer bins and weights
+        if bins_path.exists():
+            with open(bins_path, "r") as f:
+                bins_data = json.load(f)
+            missing_keys = [k for k in ("amt_edges", "dt_edges") if k not in bins_data]
+            if missing_keys:
+                raise KeyError(
+                    f"{bins_path} is missing required bin keys {missing_keys}; "
+                    f"found {list(bins_data.keys())}"
+                )
+            amt_edges = bins_data["amt_edges"]
+            dt_edges = bins_data["dt_edges"]
+            if not isinstance(amt_edges, list) or not amt_edges or not isinstance(dt_edges, list) or not dt_edges:
+                raise ValueError(f"{bins_path} must contain non-empty 'amt_edges' and 'dt_edges' lists")
+            self.amount_bins = np.asarray(amt_edges, dtype=float)
+            self.dt_bins = np.asarray(dt_edges, dtype=float)
+
         if bins_path.exists() and model_path.exists():
             try:
-                with open(bins_path, "r") as f:
-                    bins_data = json.load(f)
-                    self.amount_bins = np.array(bins_data.get("amount_bins", []))
-                    self.dt_bins = np.array(bins_data.get("dt_bins", []))
-
                 self.tf_model = EventTransformerModel(
                     d_model=self.config.d_model,
                     n_heads=self.config.n_heads,

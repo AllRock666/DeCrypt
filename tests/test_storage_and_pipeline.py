@@ -1,9 +1,13 @@
+import json
 from decimal import Decimal
 from datetime import datetime, timezone, timedelta
+import numpy as np
+import pandas as pd
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from decrypt.config import Config
 from decrypt.domain.schema import (
     UnifiedTransaction,
     TransactionSource,
@@ -15,6 +19,7 @@ from decrypt.storage.database import Base
 from decrypt.storage.repository import TransactionRepository
 from decrypt.pipeline.incremental import EntityStateManager, IncrementalFeatureExtractor
 from decrypt.pipeline.realtime_scorer import RealTimeScorer
+from decrypt.sequence import SequenceAnomalyDetector
 
 
 @pytest.fixture
@@ -126,3 +131,39 @@ def test_realtime_scorer_short_history_vs_full():
     assert res_full["insufficient_history"] is False
     assert 0.0 <= res_full["ensemble_risk_score"] <= 100.0
     assert len(res_full["top_features"]) > 0
+
+
+def test_realtime_scorer_loads_sequence_bins(tmp_path):
+    """Verify RealTimeScorer loads amt_edges/dt_edges saved by SequenceAnomalyDetector."""
+    base = pd.Timestamp("2024-01-01T00:00:00Z")
+    rows = []
+    for addr_idx in range(12):
+        for tx_idx in range(6):
+            rows.append({
+                "address_id": f"addr_{addr_idx}",
+                "timestamp": base + pd.Timedelta(hours=addr_idx * 10 + tx_idx),
+                "amount": float((tx_idx + 1) * (addr_idx + 1)) * (1.0 if tx_idx % 2 == 0 else -0.5),
+                "type": 1 if tx_idx % 2 == 0 else -1,
+            })
+    df = pd.DataFrame(rows)
+
+    seq_detector = SequenceAnomalyDetector(Config(epochs=1, seed=42))
+    fit_res = seq_detector.fit(df, outdir=tmp_path)
+    assert fit_res["trained"] is True
+
+    scorer = RealTimeScorer(model_dir=tmp_path)
+    assert scorer.tf_model is not None
+    assert len(scorer.amount_bins) == len(seq_detector.amt_edges)
+    assert len(scorer.dt_bins) == len(seq_detector.dt_edges)
+    assert np.allclose(scorer.amount_bins, seq_detector.amt_edges)
+    assert np.allclose(scorer.dt_bins, seq_detector.dt_edges)
+
+
+def test_realtime_scorer_fails_loudly_on_missing_bin_keys(tmp_path):
+    """Verify RealTimeScorer raises when transformer_bins.json lacks amt_edges/dt_edges."""
+    (tmp_path / "transformer_bins.json").write_text(
+        json.dumps({"amount_bins": [1.0, 2.0], "dt_bins": [0.5, 1.0]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(KeyError, match="amt_edges"):
+        RealTimeScorer(model_dir=tmp_path)
