@@ -211,8 +211,9 @@ async def ingest_transaction(
     is_new = repo.save_transaction(tx)
     metrics.record_transaction(newly_inserted=is_new)
 
-    # 3. Update in-memory state
-    state_manager.add_transaction(tx)
+    # 3. Update in-memory state only for newly ingested transactions
+    if is_new:
+        state_manager.add_transaction(tx)
 
     # 4. Score immediately or in background
     history = state_manager.get_history(tx.entity_id)

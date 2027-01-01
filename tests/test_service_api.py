@@ -166,6 +166,7 @@ def test_transaction_ingest_and_query_flow(client):
     r_risk = client.get(f"/risk/{test_entity_id}", headers=AUTH_HEADERS)
     assert r_risk.status_code == 200
     risk_data = r_risk.json()
+    assert risk_data["seq_length"] == 1
     assert "ensemble_risk_score" in risk_data
     assert "explanation" in risk_data
     assert "disclaimer" in risk_data
