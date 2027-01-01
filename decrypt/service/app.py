@@ -5,13 +5,14 @@ FastAPI Ingestion Gateway, Real-Time Scoring, and Webhook Service for DeCrypt.
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timezone
 from decimal import Decimal
+from pathlib import Path
 import os
 import time
 import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Depends, HTTPException, Header, Request, status, BackgroundTasks
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -166,6 +167,16 @@ def process_entity_scoring(entity_id: str, db: Session):
 # Endpoints
 # =====================================================================
 
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+def serve_demo_ui():
+    """Serves the single-page web UI for the public demo."""
+    index_path = STATIC_DIR / "index.html"
+    return HTMLResponse(content=index_path.read_text(encoding="utf-8"))
+
+
 @app.post("/transactions/ingest", response_model=IngestResponse, dependencies=[Depends(check_rate_limit), Depends(verify_api_key)])
 async def ingest_transaction(
     payload: IngestRequest,
@@ -228,7 +239,7 @@ async def ingest_transaction(
     )
 
 
-@app.get("/transactions", dependencies=[Depends(check_rate_limit)])
+@app.get("/transactions", dependencies=[Depends(check_rate_limit), Depends(verify_api_key)])
 def list_transactions(
     entity_id: Optional[str] = None,
     asset: Optional[str] = None,
@@ -242,7 +253,7 @@ def list_transactions(
     return repo.list_transactions(entity_id=entity_id, asset=asset, source=source, limit=limit, offset=offset)
 
 
-@app.get("/transactions/{transaction_id}", dependencies=[Depends(check_rate_limit)])
+@app.get("/transactions/{transaction_id}", dependencies=[Depends(check_rate_limit), Depends(verify_api_key)])
 def get_transaction(transaction_id: str, db: Session = Depends(get_db)):
     """Retrieves a specific transaction by its canonical transaction_id."""
     repo = TransactionRepository(db)

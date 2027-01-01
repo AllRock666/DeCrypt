@@ -122,12 +122,21 @@ Evaluate the models across 10 random seeds against 5 fraud archetypes:
 python -m decrypt.main --data data/bitcoin_transactions.csv --outdir output --benchmark
 ```
 
-### 3. Launch the Real-Time Ingestion Service
+### 3. Launch the Public Demo & Real-Time Ingestion Service
+
+Quickstart in GitHub Codespaces / Linux (installs CPU-only PyTorch + dependencies, trains the model if `output/transformer_model.pt` is missing, and starts Uvicorn on `0.0.0.0:8000`):
+
+```bash
+bash start.sh
+```
+
+Or launch directly if dependencies and trained artifacts are already present:
 
 ```bash
 uvicorn decrypt.service.app:app --host 0.0.0.0 --port 8000 --reload
 ```
 
+- **Interactive Demo Web UI**: `http://localhost:8000/`
 - **Health Check**: `GET http://localhost:8000/health`
 - **Interactive OpenAPI UI**: `http://localhost:8000/docs`
 - **Telemetry Metrics**: `GET http://localhost:8000/metrics`
@@ -139,15 +148,17 @@ curl -X POST http://localhost:8000/transactions/ingest \
   -H "Content-Type: application/json" \
   -H "X-API-Key: test_key" \
   -d '{
-    "transaction_id": "tx_demo_001",
-    "source": "crypto_bitcoin",
-    "network": "bitcoin_mainnet",
-    "entity_id": "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa",
-    "transaction_hash": "0xabc...123",
-    "timestamp": "2013-05-01T10:00:00Z",
-    "transaction_type": "deposit",
-    "amount": "2.5",
-    "asset": "BTC"
+    "transaction": {
+      "transaction_id": "tx_demo_001",
+      "source": "crypto_bitcoin",
+      "network": "bitcoin",
+      "entity_id": "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa",
+      "transaction_hash": "0xabc...123",
+      "timestamp": "2013-05-01T10:00:00Z",
+      "transaction_type": "deposit",
+      "amount": "2.5",
+      "asset": "BTC"
+    }
   }'
 ```
 

@@ -144,8 +144,8 @@ The service enforces API authentication across protected ingest and risk evaluat
 | `/risk` | `GET` | **Yes** | `X-API-Key: <key>` or `Authorization: Bearer <key>` (`DECRYPT_API_KEY`) |
 | `/webhooks/alchemy` | `POST` | **Yes** | `X-Alchemy-Signature: <hex_hmac>` (`ALCHEMY_WEBHOOK_SIGNING_KEY`) |
 | `/webhooks/plaid` | `POST` | **Yes** | `X-Plaid-Webhook-Secret` or `Plaid-Verification` |
-| `/transactions` | `GET` | No | Public read query (rate-limited to 600 req/min) |
-| `/transactions/{id}` | `GET` | No | Public read query (rate-limited to 600 req/min) |
+| `/transactions` | `GET` | **Yes** | `X-API-Key: <key>` or `Authorization: Bearer <key>` (`DECRYPT_API_KEY`) |
+| `/transactions/{id}` | `GET` | **Yes** | `X-API-Key: <key>` or `Authorization: Bearer <key>` (`DECRYPT_API_KEY`) |
 | `/health` | `GET` | No | Unauthenticated health/readiness probe |
 | `/metrics` | `GET` | No | Unauthenticated operational telemetry |
 

@@ -72,7 +72,7 @@ AUTH_HEADERS = {"X-API-Key": "decrypt-dev-key"}
 
 
 def test_auth_enforcement_on_protected_endpoints(client):
-    """Verify that /transactions/ingest, /risk/{id}, and /risk return 401 when API key is missing or invalid."""
+    """Verify that protected routes including GET /transactions* return 401 when API key is missing or invalid."""
     # 1. Ingest without auth
     r_no_auth = client.post("/transactions/ingest", json={"transaction": {}})
     assert r_no_auth.status_code == 401
@@ -82,13 +82,37 @@ def test_auth_enforcement_on_protected_endpoints(client):
     r_bad_auth = client.post("/transactions/ingest", json={"transaction": {}}, headers={"X-API-Key": "wrong-secret"})
     assert r_bad_auth.status_code == 401
 
-    # 3. Risk query without auth
+    # 3. Transaction list & single transaction query without/invalid auth
+    r_txs_no_auth = client.get("/transactions")
+    assert r_txs_no_auth.status_code == 401
+    r_txs_bad_auth = client.get("/transactions", headers={"X-API-Key": "wrong-secret"})
+    assert r_txs_bad_auth.status_code == 401
+
+    r_tx_no_auth = client.get("/transactions/tx_missing_001")
+    assert r_tx_no_auth.status_code == 401
+    r_tx_bad_auth = client.get("/transactions/tx_missing_001", headers={"X-API-Key": "wrong-secret"})
+    assert r_tx_bad_auth.status_code == 401
+
+    # 4. Risk query without auth
     r_risk_no_auth = client.get("/risk/user_123")
     assert r_risk_no_auth.status_code == 401
 
-    # 4. High-risk list without auth
+    # 5. High-risk list without auth
     r_list_no_auth = client.get("/risk")
     assert r_list_no_auth.status_code == 401
+
+
+def test_demo_ui_served_without_leaking_api_key(client):
+    """Verify GET / serves the single-page demo UI cleanly without hardcoded keys or browser storage persistence."""
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "text/html" in r.headers.get("content-type", "")
+    html = r.text
+    assert "Score this wallet" in html
+    assert "apiKeyInput" in html
+    assert "decrypt-dev-key" not in html
+    assert "localStorage" not in html
+    assert "sessionStorage" not in html
 
 
 def test_transaction_ingest_and_query_flow(client):
@@ -124,12 +148,19 @@ def test_transaction_ingest_and_query_flow(client):
     assert r_dup.status_code == 200
     assert r_dup.json()["is_duplicate"] is True
 
-    # 3. Query transaction by ID (public query endpoint)
-    r_get = client.get(f"/transactions/{test_tx_id}")
+    # 3. Query transaction by ID (requires API key)
+    assert client.get(f"/transactions/{test_tx_id}").status_code == 401
+    r_get = client.get(f"/transactions/{test_tx_id}", headers=AUTH_HEADERS)
     assert r_get.status_code == 200
     tx_res = r_get.json()
     assert tx_res["entity_id"] == test_entity_id
     assert float(tx_res["amount"]) == 1500.50
+
+    # 3b. Query transaction list (requires API key)
+    assert client.get("/transactions").status_code == 401
+    r_list = client.get(f"/transactions?entity_id={test_entity_id}", headers=AUTH_HEADERS)
+    assert r_list.status_code == 200
+    assert any(item["transaction_id"] == test_tx_id for item in r_list.json())
 
     # 4. Query entity risk with valid auth
     r_risk = client.get(f"/risk/{test_entity_id}", headers=AUTH_HEADERS)

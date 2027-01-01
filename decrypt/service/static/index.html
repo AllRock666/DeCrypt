@@ -1,0 +1,716 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DeCrypt — Bitcoin Wallet Anomaly Scoring Demo</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-alt: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container {
+      max-width: 1020px;
+      margin: 0 auto;
+      padding: 28px 20px 48px;
+    }
+    header {
+      margin-bottom: 24px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 16px;
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 1.6rem;
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.94rem;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px 20px;
+      margin-bottom: 18px;
+    }
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 1.05rem;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    label {
+      display: block;
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    input, select, button {
+      font: inherit;
+    }
+    input[type="text"], input[type="password"], input[type="number"], select {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      width: 100%;
+    }
+    input:focus, select:focus {
+      outline: 2px solid var(--accent);
+      border-color: transparent;
+    }
+    .row {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      align-items: flex-end;
+    }
+    .col { flex: 1 1 220px; }
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      padding: 8px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-weight: 500;
+      font-size: 0.9rem;
+    }
+    .btn:hover { background: #293548; }
+    .btn-primary {
+      background: var(--accent);
+      color: #082f49;
+      border-color: var(--accent);
+      font-weight: 700;
+      padding: 10px 20px;
+      font-size: 0.98rem;
+    }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-primary:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .btn-danger {
+      color: #fca5a5;
+      padding: 6px 10px;
+    }
+    .samples {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+    .sample-btn {
+      text-align: left;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      color: var(--text);
+      cursor: pointer;
+      flex: 1 1 240px;
+    }
+    .sample-btn.active {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent);
+    }
+    .sample-title {
+      display: block;
+      font-weight: 600;
+      font-size: 0.92rem;
+    }
+    .sample-desc {
+      display: block;
+      color: var(--muted);
+      font-size: 0.8rem;
+      margin-top: 2px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 8px;
+      font-size: 0.88rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 6px;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 0.8rem;
+      text-transform: uppercase;
+    }
+    .actions-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 14px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .status-msg {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 6px;
+      font-size: 0.9rem;
+      display: none;
+    }
+    .status-error {
+      display: block;
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      color: #fecaca;
+    }
+    .status-info {
+      display: block;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      color: #bae6fd;
+    }
+    .score-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .metric-box {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+    }
+    .metric-label {
+      font-size: 0.78rem;
+      color: var(--muted);
+      text-transform: uppercase;
+    }
+    .metric-value {
+      font-size: 1.55rem;
+      font-weight: 700;
+      margin-top: 4px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      margin-right: 6px;
+      margin-top: 4px;
+    }
+    .badge-low { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+    .badge-elevated { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+    .badge-high { background: rgba(239, 68, 68, 0.22); color: #fca5a5; }
+    .badge-warn { background: rgba(245, 158, 11, 0.18); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.35); }
+    .explanation-box {
+      background: var(--surface-alt);
+      border-left: 3px solid var(--accent);
+      padding: 12px 14px;
+      border-radius: 6px;
+      margin-bottom: 14px;
+      font-size: 0.94rem;
+    }
+    .disclaimer-box {
+      margin-top: 14px;
+      padding: 10px 12px;
+      border-radius: 6px;
+      background: rgba(148, 163, 184, 0.08);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.83rem;
+    }
+    .muted-note {
+      color: var(--muted);
+      font-size: 0.82rem;
+      margin-top: 4px;
+    }
+    #resultsCard { display: none; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>DeCrypt — Real-Time Anomaly Scoring Demo</h1>
+      <p class="subtitle">
+        Research prototype calibrated on historical Bitcoin transactions (2011–2014).
+        Ingest synthetic or custom wallet transactions and inspect real-time risk scores, explanations, and sequence surprise events.
+      </p>
+    </header>
+
+    <section class="card">
+      <h2>1. Demo API Key (Memory Only)</h2>
+      <div class="row">
+        <div class="col">
+          <label for="apiKeyInput">Paste the session API key (sent via X-API-Key header; never persisted to disk or storage)</label>
+          <input type="password" id="apiKeyInput" autocomplete="off" placeholder="Paste demo API key here..." />
+        </div>
+        <div>
+          <button type="button" class="btn" id="toggleKeyBtn">Show</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>2. Choose a Made-Up Sample Wallet or Enter Transactions</h2>
+      <div class="samples" id="sampleButtons"></div>
+
+      <div class="row" style="margin-bottom: 12px;">
+        <div class="col">
+          <label for="entityIdInput">Wallet / Entity ID</label>
+          <input type="text" id="entityIdInput" placeholder="e.g. demo_wallet_01" />
+        </div>
+        <div>
+          <button type="button" class="btn" id="newWalletBtn">New Custom Wallet ID</button>
+        </div>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Timestamp (UTC ISO-8601)</th>
+            <th>Type</th>
+            <th>Amount (BTC)</th>
+            <th>Asset</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="txTableBody"></tbody>
+      </table>
+
+      <div class="actions-bar">
+        <button type="button" class="btn" id="addTxBtn">+ Add Transaction</button>
+        <button type="button" class="btn btn-primary" id="scoreBtn">Score this wallet</button>
+      </div>
+      <p class="muted-note">
+        Note: Sample wallets use made-up synthetic transactions for demonstration.
+        Timestamps outside 2011-05-17 to 2014-02-18 trigger the backend's temporal drift warning.
+      </p>
+      <div id="statusBox" class="status-msg"></div>
+    </section>
+
+    <section class="card" id="resultsCard">
+      <h2>3. Real-Time Scoring Output</h2>
+      <div class="score-grid">
+        <div class="metric-box">
+          <div class="metric-label">Ensemble Risk Score</div>
+          <div class="metric-value" id="resEnsembleScore">—</div>
+          <div id="resSeverityBadge"></div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Isolation Forest Score</div>
+          <div class="metric-value" id="resIfScore">—</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Transformer Surprise (NLL)</div>
+          <div class="metric-value" id="resTfSurprise">—</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Sequence Length</div>
+          <div class="metric-value" id="resSeqLen">—</div>
+        </div>
+      </div>
+
+      <div id="resFlags" style="margin-bottom: 12px;"></div>
+
+      <div class="explanation-box">
+        <strong style="display:block; margin-bottom:4px; color:#bae6fd;">Explanation</strong>
+        <span id="resExplanation"></span>
+      </div>
+
+      <h3 style="margin: 12px 0 6px; font-size: 0.95rem;">Most Unusual Events (Top Sequence Surprises)</h3>
+      <div id="resTopEventsWrap"></div>
+
+      <div class="disclaimer-box" id="resDisclaimer"></div>
+    </section>
+  </div>
+
+  <script>
+    // Kept strictly in memory for the current page session.
+    let inMemoryApiKey = "";
+
+    const SAMPLE_WALLETS = [
+      {
+        id: "steady",
+        title: "Made-Up Sample A: Steady Deposits",
+        desc: "4 spaced Bitcoin deposits across May–Jul 2013",
+        entity_id: "demo_sample_steady_01",
+        transactions: [
+          { timestamp: "2013-05-10T09:15:00Z", transaction_type: "deposit", amount: "0.45", asset: "BTC" },
+          { timestamp: "2013-05-24T14:30:00Z", transaction_type: "deposit", amount: "0.60", asset: "BTC" },
+          { timestamp: "2013-06-12T11:05:00Z", transaction_type: "deposit", amount: "0.55", asset: "BTC" },
+          { timestamp: "2013-07-02T16:40:00Z", transaction_type: "deposit", amount: "0.50", asset: "BTC" }
+        ]
+      },
+      {
+        id: "alternating",
+        title: "Made-Up Sample B: Rapid Pass-Through Cycles",
+        desc: "6 rapid alternating deposit/withdrawal pairs (2013)",
+        entity_id: "demo_sample_alternating_01",
+        transactions: [
+          { timestamp: "2013-06-01T10:00:00Z", transaction_type: "deposit", amount: "3.20", asset: "BTC" },
+          { timestamp: "2013-06-01T10:12:00Z", transaction_type: "withdrawal", amount: "3.15", asset: "BTC" },
+          { timestamp: "2013-06-01T18:00:00Z", transaction_type: "deposit", amount: "4.10", asset: "BTC" },
+          { timestamp: "2013-06-01T18:09:00Z", transaction_type: "withdrawal", amount: "4.05", asset: "BTC" },
+          { timestamp: "2013-06-02T08:30:00Z", transaction_type: "deposit", amount: "5.50", asset: "BTC" },
+          { timestamp: "2013-06-02T08:41:00Z", transaction_type: "withdrawal", amount: "5.42", asset: "BTC" }
+        ]
+      },
+      {
+        id: "structuring",
+        title: "Made-Up Sample C: Split Deposits & Outflow",
+        desc: "5 repeated ~9 BTC deposits + 1 consolidated withdrawal (2013)",
+        entity_id: "demo_sample_structuring_01",
+        transactions: [
+          { timestamp: "2013-08-03T08:00:00Z", transaction_type: "deposit", amount: "9.20", asset: "BTC" },
+          { timestamp: "2013-08-03T12:20:00Z", transaction_type: "deposit", amount: "9.50", asset: "BTC" },
+          { timestamp: "2013-08-03T17:10:00Z", transaction_type: "deposit", amount: "9.10", asset: "BTC" },
+          { timestamp: "2013-08-04T09:05:00Z", transaction_type: "deposit", amount: "9.40", asset: "BTC" },
+          { timestamp: "2013-08-04T14:15:00Z", transaction_type: "deposit", amount: "9.60", asset: "BTC" },
+          { timestamp: "2013-08-04T16:00:00Z", transaction_type: "withdrawal", amount: "46.50", asset: "BTC" }
+        ]
+      }
+    ];
+
+    const apiKeyInput = document.getElementById("apiKeyInput");
+    const toggleKeyBtn = document.getElementById("toggleKeyBtn");
+    const sampleButtonsEl = document.getElementById("sampleButtons");
+    const entityIdInput = document.getElementById("entityIdInput");
+    const txTableBody = document.getElementById("txTableBody");
+    const statusBox = document.getElementById("statusBox");
+    const scoreBtn = document.getElementById("scoreBtn");
+    const resultsCard = document.getElementById("resultsCard");
+
+    apiKeyInput.addEventListener("input", () => {
+      inMemoryApiKey = apiKeyInput.value.trim();
+    });
+
+    toggleKeyBtn.addEventListener("click", () => {
+      const hidden = apiKeyInput.type === "password";
+      apiKeyInput.type = hidden ? "text" : "password";
+      toggleKeyBtn.textContent = hidden ? "Hide" : "Show";
+    });
+
+    function showStatus(msg, isError) {
+      statusBox.textContent = msg;
+      statusBox.className = "status-msg " + (isError ? "status-error" : "status-info");
+    }
+
+    function clearStatus() {
+      statusBox.textContent = "";
+      statusBox.className = "status-msg";
+    }
+
+    function addTxRow(tx) {
+      const tr = document.createElement("tr");
+
+      const tdTs = document.createElement("td");
+      const inTs = document.createElement("input");
+      inTs.type = "text";
+      inTs.value = tx.timestamp || "2013-06-15T12:00:00Z";
+      tdTs.appendChild(inTs);
+
+      const tdType = document.createElement("td");
+      const sel = document.createElement("select");
+      ["deposit", "withdrawal"].forEach((optVal) => {
+        const opt = document.createElement("option");
+        opt.value = optVal;
+        opt.textContent = optVal;
+        if (tx.transaction_type === optVal) opt.selected = true;
+        sel.appendChild(opt);
+      });
+      tdType.appendChild(sel);
+
+      const tdAmt = document.createElement("td");
+      const inAmt = document.createElement("input");
+      inAmt.type = "text";
+      inAmt.value = tx.amount || "1.0";
+      tdAmt.appendChild(inAmt);
+
+      const tdAsset = document.createElement("td");
+      const inAsset = document.createElement("input");
+      inAsset.type = "text";
+      inAsset.value = tx.asset || "BTC";
+      tdAsset.appendChild(inAsset);
+
+      const tdAct = document.createElement("td");
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-danger";
+      delBtn.textContent = "Remove";
+      delBtn.addEventListener("click", () => tr.remove());
+      tdAct.appendChild(delBtn);
+
+      tr.appendChild(tdTs);
+      tr.appendChild(tdType);
+      tr.appendChild(tdAmt);
+      tr.appendChild(tdAsset);
+      tr.appendChild(tdAct);
+      txTableBody.appendChild(tr);
+    }
+
+    function loadSample(sampleId) {
+      const sample = SAMPLE_WALLETS.find((s) => s.id === sampleId);
+      if (!sample) return;
+      document.querySelectorAll(".sample-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.sampleId === sampleId);
+      });
+      entityIdInput.value = sample.entity_id;
+      txTableBody.textContent = "";
+      sample.transactions.forEach(addTxRow);
+      clearStatus();
+    }
+
+    SAMPLE_WALLETS.forEach((s) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "sample-btn";
+      btn.dataset.sampleId = s.id;
+
+      const t = document.createElement("span");
+      t.className = "sample-title";
+      t.textContent = s.title;
+      const d = document.createElement("span");
+      d.className = "sample-desc";
+      d.textContent = s.desc;
+
+      btn.appendChild(t);
+      btn.appendChild(d);
+      btn.addEventListener("click", () => loadSample(s.id));
+      sampleButtonsEl.appendChild(btn);
+    });
+
+    document.getElementById("addTxBtn").addEventListener("click", () => {
+      addTxRow({
+        timestamp: "2013-06-15T12:00:00Z",
+        transaction_type: "deposit",
+        amount: "1.0",
+        asset: "BTC"
+      });
+    });
+
+    document.getElementById("newWalletBtn").addEventListener("click", () => {
+      const suffix = Math.random().toString(36).slice(2, 8);
+      entityIdInput.value = "demo_custom_" + suffix;
+      document.querySelectorAll(".sample-btn").forEach((b) => b.classList.remove("active"));
+    });
+
+    function renderResults(data) {
+      resultsCard.style.display = "block";
+      const ens = data.ensemble_risk_score;
+      document.getElementById("resEnsembleScore").textContent =
+        ens !== null && ens !== undefined ? Number(ens).toFixed(2) + " / 100" : "N/A";
+      document.getElementById("resIfScore").textContent =
+        data.if_risk_score !== null && data.if_risk_score !== undefined ? Number(data.if_risk_score).toFixed(2) : "N/A";
+      document.getElementById("resTfSurprise").textContent =
+        data.transformer_surprise !== null && data.transformer_surprise !== undefined ? Number(data.transformer_surprise).toFixed(3) : "N/A";
+      document.getElementById("resSeqLen").textContent =
+        data.seq_length !== undefined ? String(data.seq_length) : "N/A";
+
+      const badgeWrap = document.getElementById("resSeverityBadge");
+      badgeWrap.textContent = "";
+      if (typeof ens === "number") {
+        const badge = document.createElement("span");
+        if (ens >= 90) {
+          badge.className = "badge badge-high";
+          badge.textContent = "High Anomaly (>=90)";
+        } else if (ens >= 70) {
+          badge.className = "badge badge-elevated";
+          badge.textContent = "Elevated (70–89.9)";
+        } else {
+          badge.className = "badge badge-low";
+          badge.textContent = "Normal / Low (<70)";
+        }
+        badgeWrap.appendChild(badge);
+      }
+
+      const flagsWrap = document.getElementById("resFlags");
+      flagsWrap.textContent = "";
+      if (data.insufficient_history) {
+        const b = document.createElement("span");
+        b.className = "badge badge-warn";
+        b.textContent = "Insufficient sequence history (<3 events): scored by Isolation Forest fallback/tabular profile only";
+        flagsWrap.appendChild(b);
+      }
+      if (data.temporal_drift_warning) {
+        const b = document.createElement("span");
+        b.className = "badge badge-warn";
+        b.textContent = "Temporal drift warning: timestamps fall outside 2011–2014 training range";
+        flagsWrap.appendChild(b);
+      }
+
+      document.getElementById("resExplanation").textContent = data.explanation || "No explanation returned.";
+      document.getElementById("resDisclaimer").textContent = data.disclaimer || "";
+
+      const evWrap = document.getElementById("resTopEventsWrap");
+      evWrap.textContent = "";
+      const events = Array.isArray(data.top_events) ? data.top_events : [];
+      if (events.length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted-note";
+        p.textContent = "No sequence surprise events returned (requires at least 3 transactions for Transformer scoring).";
+        evWrap.appendChild(p);
+      } else {
+        const tbl = document.createElement("table");
+        const thead = document.createElement("thead");
+        const htr = document.createElement("tr");
+        ["Timestamp", "Direction", "Amount", "Asset", "Surprise (NLL)"].forEach((h) => {
+          const th = document.createElement("th");
+          th.textContent = h;
+          htr.appendChild(th);
+        });
+        thead.appendChild(htr);
+        tbl.appendChild(thead);
+
+        const tbody = document.createElement("tbody");
+        events.forEach((ev) => {
+          const tr = document.createElement("tr");
+          [
+            ev.timestamp || "",
+            ev.direction || "",
+            ev.amount !== undefined ? String(ev.amount) : "",
+            ev.asset || "",
+            ev.nll !== undefined ? Number(ev.nll).toFixed(2) : ""
+          ].forEach((val) => {
+            const td = document.createElement("td");
+            td.textContent = val;
+            tr.appendChild(td);
+          });
+          tbody.appendChild(tr);
+        });
+        tbl.appendChild(tbody);
+        evWrap.appendChild(tbl);
+      }
+    }
+
+    async function readErrorDetail(resp) {
+      try {
+        const j = await resp.json();
+        return j.detail ? (typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail)) : resp.statusText;
+      } catch {
+        return resp.statusText;
+      }
+    }
+
+    function hashString(str) {
+      let h = 0x811c9dc5;
+      for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 0x01000193);
+      }
+      return (h >>> 0).toString(16).padStart(8, "0");
+    }
+
+    scoreBtn.addEventListener("click", async () => {
+      clearStatus();
+      if (!inMemoryApiKey) {
+        showStatus("Please paste the demo API key first (kept in memory only).", true);
+        apiKeyInput.focus();
+        return;
+      }
+
+      const entityId = entityIdInput.value.trim();
+      if (!entityId) {
+        showStatus("Please enter a Wallet / Entity ID.", true);
+        entityIdInput.focus();
+        return;
+      }
+
+      const rows = Array.from(txTableBody.querySelectorAll("tr"));
+      if (rows.length === 0) {
+        showStatus("Please add at least one transaction before scoring.", true);
+        return;
+      }
+
+      const txs = [];
+      for (let i = 0; i < rows.length; i++) {
+        const inputs = rows[i].querySelectorAll("input, select");
+        const timestamp = inputs[0].value.trim();
+        const transaction_type = inputs[1].value;
+        const amount = inputs[2].value.trim();
+        const asset = inputs[3].value.trim().toUpperCase() || "BTC";
+
+        if (!timestamp || !amount || Number(amount) < 0 || Number.isNaN(Number(amount))) {
+          showStatus("Row " + (i + 1) + " has an invalid timestamp or non-negative amount.", true);
+          return;
+        }
+        const txKey = entityId + "|" + i + "|" + timestamp + "|" + transaction_type + "|" + amount + "|" + asset;
+        txs.push({
+          transaction_id: "ui_" + hashString(txKey) + "_" + i,
+          source: "crypto_bitcoin",
+          network: "bitcoin",
+          entity_id: entityId,
+          transaction_hash: "ui_hash_" + hashString(txKey) + "_" + i,
+          timestamp,
+          transaction_type,
+          amount,
+          asset,
+          status: "confirmed"
+        });
+      }
+
+      scoreBtn.disabled = true;
+      showStatus("Ingesting " + txs.length + " transaction(s) and evaluating wallet risk...", false);
+
+      try {
+        for (const tx of txs) {
+          const resp = await fetch("/transactions/ingest", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-API-Key": inMemoryApiKey
+            },
+            body: JSON.stringify({ transaction: tx })
+          });
+          if (!resp.ok) {
+            const detail = await readErrorDetail(resp);
+            throw new Error("Ingest failed (HTTP " + resp.status + "): " + detail);
+          }
+        }
+
+        const riskResp = await fetch("/risk/" + encodeURIComponent(entityId), {
+          headers: { "X-API-Key": inMemoryApiKey }
+        });
+        if (!riskResp.ok) {
+          const detail = await readErrorDetail(riskResp);
+          throw new Error("Risk evaluation failed (HTTP " + riskResp.status + "): " + detail);
+        }
+
+        const riskData = await riskResp.json();
+        renderResults(riskData);
+        showStatus("Scored wallet '" + entityId + "' across " + (riskData.seq_length || txs.length) + " transaction(s).", false);
+      } catch (err) {
+        showStatus(err.message || "Request failed.", true);
+      } finally {
+        scoreBtn.disabled = false;
+      }
+    });
+
+    // Load Sample A on startup so the visitor can test immediately after pasting the key
+    loadSample("steady");
+  </script>
+</body>
+</html>
