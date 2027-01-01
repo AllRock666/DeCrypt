@@ -119,6 +119,20 @@ def main():
         suspicious_addresses, risk_metrics = detector.detect_anomalies(features)
         cluster_results = detector.cluster_addresses(features, max_clusters=config.n_clusters)
         if_scores = pd.Series(risk_metrics['risk_score'], index=features.index)
+
+        # Persist fitted Isolation Forest, scaler, feature schema, and amount quantile bins
+        abs_amt = df['amount'].abs()
+        non_zero_amt = abs_amt[abs_amt > 0]
+        n_unique_amt = non_zero_amt.nunique()
+        if_amount_bins = None
+        if n_unique_amt > 1:
+            n_bins = min(10, n_unique_amt)
+            try:
+                _, q_bins = pd.qcut(abs_amt, q=n_bins, retbins=True, duplicates='drop')
+                if_amount_bins = [float(x) for x in q_bins]
+            except Exception:
+                if_amount_bins = None
+        detector.save_if_artifacts(outdir, amount_bins=if_amount_bins)
         
         # 4. Sequence Transformer Modeling & Embedding Clustering
         explanations = {}

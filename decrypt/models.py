@@ -1,6 +1,8 @@
+from pathlib import Path
+import joblib
 import numpy as np
 import pandas as pd
-from typing import Tuple, Dict, Any, List
+from typing import Tuple, Dict, Any, List, Optional
 from sklearn.ensemble import IsolationForest
 from sklearn.preprocessing import StandardScaler
 from sklearn.cluster import KMeans
@@ -23,6 +25,8 @@ class AnomalyDetector:
             max_features=getattr(config, 'if_max_features', 1.0)
         )
         self.kmeans: KMeans = None
+        self.if_feature_names: List[str] = []
+        self.raw_if_reference_scores: np.ndarray = np.array([], dtype=np.float64)
         
     def detect_anomalies(self, features: pd.DataFrame) -> Tuple[List[str], Dict[str, Any]]:
         """
@@ -34,6 +38,7 @@ class AnomalyDetector:
         if numeric_features.empty:
             raise ValueError("No numeric features available for model training.")
             
+        self.if_feature_names = list(numeric_features.columns)
         X_scaled = self.if_scaler.fit_transform(numeric_features)
         
         # Binary prediction based on contamination
@@ -43,6 +48,8 @@ class AnomalyDetector:
         
         # Continuous raw decision function: lower means more anomalous
         raw_scores = self.isolation_forest.score_samples(X_scaled)
+        # Negated raw scores sorted ascending (higher = more anomalous) for percentile calibration
+        self.raw_if_reference_scores = np.sort(-raw_scores.astype(np.float64))
         
         # Rank-based percentile risk score: 0 (most normal) to 100 (most anomalous)
         # Invert raw_scores so highest rank = lowest raw_score = highest anomaly
@@ -61,6 +68,36 @@ class AnomalyDetector:
         
         logger.info(f"Detected {len(suspicious_addresses)} suspicious addresses (contamination={self.config.contamination}).")
         return suspicious_addresses, risk_metrics
+
+    def save_if_artifacts(self, outdir: Path, amount_bins: Optional[List[float]] = None) -> Path:
+        """
+        Persists the fitted StandardScaler, IsolationForest, feature schema, and raw IF reference distribution.
+        """
+        if not self.if_feature_names or self.raw_if_reference_scores.size == 0:
+            raise RuntimeError("Isolation Forest has not been fit yet; call detect_anomalies() before saving.")
+
+        out_path = Path(outdir)
+        out_path.mkdir(parents=True, exist_ok=True)
+        artifact_path = out_path / "if_artifacts.joblib"
+        payload = {
+            "schema_version": 1,
+            "scaler": self.if_scaler,
+            "isolation_forest": self.isolation_forest,
+            "feature_names": list(self.if_feature_names),
+            "raw_reference_scores": self.raw_if_reference_scores.astype(np.float64),
+            "amount_bins": [float(x) for x in amount_bins] if amount_bins is not None else None,
+            "legacy_features": bool(self.config.legacy_features),
+            "include_network_features": bool(self.config.include_network_features),
+            "large_tx_multiplier": float(self.config.large_tx_multiplier),
+            "contamination": float(self.config.contamination),
+            "if_max_features": float(getattr(self.config, "if_max_features", 1.0)),
+        }
+        joblib.dump(payload, artifact_path)
+        logger.info(
+            f"Saved fitted Isolation Forest & scaler ({len(self.if_feature_names)} features, "
+            f"{len(self.raw_if_reference_scores)} reference scores) to {artifact_path}"
+        )
+        return artifact_path
 
     def cluster_addresses(self, features: pd.DataFrame, max_clusters: int = 10) -> Dict[str, Any]:
         """

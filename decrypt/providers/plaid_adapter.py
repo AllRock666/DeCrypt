@@ -8,6 +8,7 @@ direction normalization, and webhook verification.
 from decimal import Decimal
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
+import os
 import logging
 import httpx
 
@@ -18,6 +19,7 @@ from decrypt.domain.schema import (
     TransactionType,
     TransactionStatus
 )
+from decrypt.security.verification import verify_plaid_webhook
 from .base import BaseProviderAdapter
 
 logger = logging.getLogger(__name__)
@@ -165,22 +167,20 @@ class PlaidAdapter(BaseProviderAdapter):
         txs, _, _ = self.sync_transactions(access_token=access_token, cursor=cursor, count=limit)
         return txs
 
-    def verify_webhook(self, headers: Dict[str, str], body_bytes: bytes) -> bool:
+    def verify_webhook(
+        self,
+        headers: Dict[str, str],
+        body_bytes: bytes,
+        expected_secret: Optional[str] = None
+    ) -> bool:
         """
-        Verifies Plaid webhook authenticity via Plaid-Verification header or shared token.
+        Verifies Plaid webhook authenticity via cryptographic HMAC-SHA256 signature verification.
+        Fails closed when no secret is configured or the signature is missing/invalid.
         """
-        # Plaid webhooks include a signed verification header or configured secret
-        plaid_verification = headers.get("Plaid-Verification") or headers.get("plaid-verification")
-        if self.webhook_secret:
-            # If a shared webhook token or verification secret is configured
-            token_in_header = headers.get("X-Plaid-Webhook-Secret") or headers.get("x-plaid-webhook-secret")
-            if token_in_header and token_in_header == self.webhook_secret:
-                return True
-        if plaid_verification:
-            # Token header present
-            return True
-        # For testing / sandbox without secret configured
-        return True
+        secret = expected_secret if expected_secret is not None else (
+            self.webhook_secret or os.getenv("PLAID_WEBHOOK_SECRET")
+        )
+        return verify_plaid_webhook(headers, body_bytes, expected_token=secret)
 
     def _mock_transactions_sync(self, cursor: Optional[str] = None) -> Tuple[List[UnifiedTransaction], Optional[str], bool]:
         """

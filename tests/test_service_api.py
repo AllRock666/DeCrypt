@@ -172,8 +172,10 @@ def test_transaction_ingest_and_query_flow(client):
     assert "disclaimer" in risk_data
 
 
-def test_alchemy_webhook_endpoint(client):
-    """Test /webhooks/alchemy with mock transfer payload."""
+def test_alchemy_webhook_endpoint(client, monkeypatch):
+    """Verify /webhooks/alchemy fails closed when unconfigured/invalid and accepts valid HMAC."""
+    import json
+
     payload = {
         "event": {
             "activity": [
@@ -190,13 +192,49 @@ def test_alchemy_webhook_endpoint(client):
             ]
         }
     }
-    r = client.post("/webhooks/alchemy", json=payload)
-    assert r.status_code == 200
-    assert r.json()["transfers_processed"] == 1
+    raw_body = json.dumps(payload).encode("utf-8")
+
+    # 1. Fail closed when signing key is not configured
+    monkeypatch.delenv("ALCHEMY_WEBHOOK_SIGNING_KEY", raising=False)
+    r_unconfigured = client.post(
+        "/webhooks/alchemy",
+        content=raw_body,
+        headers={"Content-Type": "application/json"}
+    )
+    assert r_unconfigured.status_code == 503
+
+    # 2. Reject missing or invalid signature when key IS configured
+    secret = "alchemy-test-signing-key"
+    monkeypatch.setenv("ALCHEMY_WEBHOOK_SIGNING_KEY", secret)
+    r_missing_sig = client.post(
+        "/webhooks/alchemy",
+        content=raw_body,
+        headers={"Content-Type": "application/json"}
+    )
+    assert r_missing_sig.status_code == 401
+
+    r_bad_sig = client.post(
+        "/webhooks/alchemy",
+        content=raw_body,
+        headers={"Content-Type": "application/json", "x-alchemy-signature": "deadbeef"}
+    )
+    assert r_bad_sig.status_code == 401
+
+    # 3. Accept valid HMAC-SHA256 signature over exact request bytes
+    valid_sig = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    r_ok = client.post(
+        "/webhooks/alchemy",
+        content=raw_body,
+        headers={"Content-Type": "application/json", "x-alchemy-signature": valid_sig}
+    )
+    assert r_ok.status_code == 200
+    assert r_ok.json()["transfers_processed"] == 1
 
 
-def test_plaid_webhook_endpoint(client):
-    """Test /webhooks/plaid handling."""
+def test_plaid_webhook_endpoint(client, monkeypatch):
+    """Verify /webhooks/plaid fails closed without secret, verifies HMAC signature, and rejects dummy headers."""
+    import json
+
     payload = {
         "webhook_type": "TRANSACTIONS",
         "webhook_code": "SYNC_UPDATES_AVAILABLE",
@@ -204,6 +242,58 @@ def test_plaid_webhook_endpoint(client):
         "initial_update_complete": True,
         "historical_update_complete": True
     }
-    r = client.post("/webhooks/plaid", json=payload)
-    assert r.status_code == 200
-    assert r.json()["webhook_code"] == "SYNC_UPDATES_AVAILABLE"
+    raw_body = json.dumps(payload).encode("utf-8")
+
+    # 1. Fail closed when PLAID_WEBHOOK_SECRET is not configured (even with dummy header)
+    monkeypatch.delenv("PLAID_WEBHOOK_SECRET", raising=False)
+    r_unconfigured = client.post(
+        "/webhooks/plaid",
+        content=raw_body,
+        headers={"Content-Type": "application/json", "Plaid-Verification": "dummy-header-presence"}
+    )
+    assert r_unconfigured.status_code == 503
+
+    # 2. Reject missing or bogus signature when secret IS configured
+    secret = "plaid-test-hmac-secret"
+    monkeypatch.setenv("PLAID_WEBHOOK_SECRET", secret)
+
+    r_missing = client.post(
+        "/webhooks/plaid",
+        content=raw_body,
+        headers={"Content-Type": "application/json"}
+    )
+    assert r_missing.status_code == 401
+
+    # Mere header presence must NOT bypass signature verification
+    r_dummy = client.post(
+        "/webhooks/plaid",
+        content=raw_body,
+        headers={"Content-Type": "application/json", "Plaid-Verification": "not-a-valid-hmac"}
+    )
+    assert r_dummy.status_code == 401
+
+    # Raw secret in X-Plaid-Webhook-Secret without valid cryptographic signature must NOT pass
+    r_legacy_secret_header = client.post(
+        "/webhooks/plaid",
+        content=raw_body,
+        headers={"Content-Type": "application/json", "X-Plaid-Webhook-Secret": secret}
+    )
+    assert r_legacy_secret_header.status_code == 401
+
+    # 3. Accept valid HMAC-SHA256 signature over raw request body
+    valid_sig = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    r_ok = client.post(
+        "/webhooks/plaid",
+        content=raw_body,
+        headers={"Content-Type": "application/json", "Plaid-Verification": valid_sig}
+    )
+    assert r_ok.status_code == 200
+    assert r_ok.json()["webhook_code"] == "SYNC_UPDATES_AVAILABLE"
+
+    # Also accept X-Plaid-Signature with sha256= prefix
+    r_ok_prefixed = client.post(
+        "/webhooks/plaid",
+        content=raw_body,
+        headers={"Content-Type": "application/json", "X-Plaid-Signature": f"sha256={valid_sig}"}
+    )
+    assert r_ok_prefixed.status_code == 200

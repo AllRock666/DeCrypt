@@ -333,7 +333,13 @@ async def handle_plaid_webhook(
     body_bytes = await request.body()
     headers = dict(request.headers)
 
-    verified = plaid_adapter.verify_webhook(headers, body_bytes)
+    plaid_secret = os.getenv("PLAID_WEBHOOK_SECRET") or plaid_adapter.webhook_secret
+    if not plaid_secret:
+        metrics.record_webhook(verified=False)
+        logger.warning("Plaid webhook rejected: PLAID_WEBHOOK_SECRET is not configured.")
+        raise HTTPException(status_code=503, detail="Plaid webhook secret is not configured.")
+
+    verified = plaid_adapter.verify_webhook(headers, body_bytes, expected_secret=plaid_secret)
     metrics.record_webhook(verified=verified)
     if not verified:
         logger.warning("Plaid webhook signature verification failed.")
@@ -372,12 +378,13 @@ async def handle_alchemy_webhook(
     body_bytes = await request.body()
     sig = request.headers.get("x-alchemy-signature")
 
-    signing_key = os.getenv("ALCHEMY_WEBHOOK_SIGNING_KEY")
-    if signing_key:
-        verified = verify_alchemy_signature(body_bytes, sig, signing_key)
-    else:
-        verified = True  # Sandbox / testing mode
+    signing_key = os.getenv("ALCHEMY_WEBHOOK_SIGNING_KEY") or alchemy_adapter.webhook_secret
+    if not signing_key:
+        metrics.record_webhook(verified=False)
+        logger.warning("Alchemy webhook rejected: ALCHEMY_WEBHOOK_SIGNING_KEY is not configured.")
+        raise HTTPException(status_code=503, detail="Alchemy webhook signing key is not configured.")
 
+    verified = verify_alchemy_signature(body_bytes, sig, signing_key)
     metrics.record_webhook(verified=verified)
     if not verified:
         logger.warning("Alchemy webhook HMAC signature mismatch.")

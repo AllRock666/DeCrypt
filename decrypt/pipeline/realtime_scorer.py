@@ -10,6 +10,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 import json
 import logging
+import joblib
 import numpy as np
 import pandas as pd
 import torch
@@ -93,13 +94,15 @@ class RealTimeScorer:
 
     def _load_or_initialize_models(self):
         """
-        Loads pre-trained models from output directory or fits baseline if missing.
+        Loads fitted Isolation Forest, scaler, Transformer, calibration distributions, and metadata.
+        Fails closed with a clear error if any required artifact is missing or mismatched.
         """
+        if_path = self.model_dir / "if_artifacts.joblib"
         bins_path = self.model_dir / "transformer_bins.json"
         model_path = self.model_dir / "transformer_model.pt"
         risk_csv = self.model_dir / "risk_scores.csv"
 
-        # 1. Load Transformer bins and weights
+        # 1. Validate Transformer bin edges early if present
         if bins_path.exists():
             with open(bins_path, "r") as f:
                 bins_data = json.load(f)
@@ -116,37 +119,129 @@ class RealTimeScorer:
             self.amount_bins = np.asarray(amt_edges, dtype=float)
             self.dt_bins = np.asarray(dt_edges, dtype=float)
 
-        if bins_path.exists() and model_path.exists():
-            try:
-                self.tf_model = EventTransformerModel(
-                    d_model=self.config.d_model,
-                    n_heads=self.config.n_heads,
-                    num_layers=self.config.num_layers,
-                    dropout=self.config.dropout
-                )
-                state_dict = torch.load(model_path, map_location=self.device)
-                self.tf_model.load_state_dict(state_dict)
-                self.tf_model.eval()
-                logger.info(f"Loaded Sequence Transformer from {model_path}")
-            except Exception as e:
-                logger.warning(f"Could not load pre-trained Transformer ({e}); initializing default.")
-                self.tf_model = None
+        # 2. Fail closed if any required trained artifact is missing
+        required_paths = [
+            ("if_artifacts.joblib", if_path),
+            ("transformer_bins.json", bins_path),
+            ("transformer_model.pt", model_path),
+            ("risk_scores.csv", risk_csv),
+        ]
+        missing = [name for name, p in required_paths if not p.exists()]
+        if missing:
+            raise FileNotFoundError(
+                f"Required trained model artifact(s) missing in '{self.model_dir}': {', '.join(missing)}. "
+                "Run `python -m decrypt.main --data data/bitcoin_transactions.csv --outdir output` "
+                "(or `bash start.sh`) to generate fitted Isolation Forest, scaler, and Transformer artifacts."
+            )
 
-        # 2. Load reference scores for percentile calibration from risk_scores.csv if available
-        if risk_csv.exists():
-            try:
-                df_risk = pd.read_csv(risk_csv)
-                if "if_risk_score" in df_risk.columns:
-                    self.if_reference_scores = np.sort(df_risk["if_risk_score"].dropna().values)
-                if "transformer_surprise" in df_risk.columns:
-                    self.tf_reference_surprises = np.sort(
-                        df_risk[~df_risk.get("insufficient_history", False)]["transformer_surprise"].dropna().values
-                    )
-                logger.info(f"Loaded {len(self.if_reference_scores)} calibration reference scores.")
-            except Exception as e:
-                logger.warning(f"Could not load reference scores ({e}).")
+        # 3. Load and schema-verify fitted Isolation Forest & StandardScaler
+        try:
+            if_bundle = joblib.load(if_path)
+        except Exception as e:
+            raise RuntimeError(f"Failed to load Isolation Forest artifacts from '{if_path}': {e}") from e
 
-        # 3. Model metadata domain tracking
+        if not isinstance(if_bundle, dict):
+            raise ValueError(f"Invalid IF artifact format in '{if_path}': expected dict, got {type(if_bundle).__name__}.")
+
+        required_if_keys = ("scaler", "isolation_forest", "feature_names", "raw_reference_scores")
+        missing_if_keys = [k for k in required_if_keys if k not in if_bundle]
+        if missing_if_keys:
+            raise KeyError(f"'{if_path}' is missing required keys: {missing_if_keys}")
+
+        if bool(if_bundle.get("legacy_features", False)) != bool(self.config.legacy_features):
+            raise ValueError(
+                f"Feature schema mismatch in '{if_path}': legacy_features={if_bundle.get('legacy_features')} "
+                f"does not match service config legacy_features={self.config.legacy_features}."
+            )
+        if bool(if_bundle.get("include_network_features", False)) != bool(self.config.include_network_features):
+            raise ValueError(
+                f"Feature schema mismatch in '{if_path}': include_network_features={if_bundle.get('include_network_features')} "
+                f"does not match service config include_network_features={self.config.include_network_features}."
+            )
+        saved_mult = float(if_bundle.get("large_tx_multiplier", self.config.large_tx_multiplier))
+        if not np.isclose(saved_mult, float(self.config.large_tx_multiplier)):
+            raise ValueError(
+                f"Feature config mismatch in '{if_path}': large_tx_multiplier={saved_mult} "
+                f"!= config large_tx_multiplier={self.config.large_tx_multiplier}."
+            )
+
+        loaded_features = list(if_bundle["feature_names"])
+        expected_features = list(self.feature_extractor._empty_features().keys())
+        if len(loaded_features) != len(expected_features) or set(loaded_features) != set(expected_features):
+            missing_f = sorted(set(expected_features) - set(loaded_features))
+            extra_f = sorted(set(loaded_features) - set(expected_features))
+            raise ValueError(
+                f"Feature schema mismatch in '{if_path}': expected {len(expected_features)} incremental features, "
+                f"got {len(loaded_features)} (missing={missing_f}, unexpected={extra_f}). "
+                "Retrain models to synchronize training and live schemas."
+            )
+
+        scaler = if_bundle["scaler"]
+        if_model = if_bundle["isolation_forest"]
+        if not isinstance(scaler, StandardScaler) or not hasattr(scaler, "mean_") or not hasattr(scaler, "n_features_in_"):
+            raise ValueError(f"Unfitted or invalid StandardScaler in '{if_path}'.")
+        if not isinstance(if_model, IsolationForest) or not hasattr(if_model, "estimators_") or not hasattr(if_model, "n_features_in_"):
+            raise ValueError(f"Unfitted or invalid IsolationForest in '{if_path}'.")
+        if scaler.n_features_in_ != len(loaded_features) or if_model.n_features_in_ != len(loaded_features):
+            raise ValueError(
+                f"Dimension mismatch in '{if_path}': feature_names={len(loaded_features)}, "
+                f"scaler.n_features_in_={scaler.n_features_in_}, if_model.n_features_in_={if_model.n_features_in_}."
+            )
+        if hasattr(scaler, "feature_names_in_") and list(scaler.feature_names_in_) != loaded_features:
+            raise ValueError(
+                f"Column order mismatch between scaler.feature_names_in_ and feature_names in '{if_path}'."
+            )
+
+        raw_if_ref = np.asarray(if_bundle["raw_reference_scores"], dtype=np.float64)
+        if raw_if_ref.ndim != 1 or raw_if_ref.size == 0 or not np.all(np.isfinite(raw_if_ref)):
+            raise ValueError(f"Invalid or empty raw_reference_scores in '{if_path}'.")
+
+        self.scaler = scaler
+        self.if_model = if_model
+        self.feature_names = loaded_features
+        self.if_reference_scores = np.sort(raw_if_ref)
+
+        saved_amount_bins = if_bundle.get("amount_bins")
+        if isinstance(saved_amount_bins, list) and len(saved_amount_bins) >= 2:
+            extended_bins = [-np.inf] + [float(x) for x in saved_amount_bins[1:-1]] + [np.inf]
+            self.feature_extractor = IncrementalFeatureExtractor(
+                amount_bins=extended_bins,
+                large_tx_multiplier=self.config.large_tx_multiplier
+            )
+        logger.info(
+            f"Loaded fitted Isolation Forest, StandardScaler ({len(self.feature_names)} features), "
+            f"and {len(self.if_reference_scores)} raw IF reference scores from {if_path}"
+        )
+
+        # 4. Load Sequence Transformer weights strictly
+        try:
+            self.tf_model = EventTransformerModel(
+                d_model=self.config.d_model,
+                n_heads=self.config.n_heads,
+                num_layers=self.config.num_layers,
+                dropout=self.config.dropout
+            )
+            state_dict = torch.load(model_path, map_location=self.device)
+            self.tf_model.load_state_dict(state_dict)
+            self.tf_model.eval()
+            logger.info(f"Loaded Sequence Transformer from {model_path}")
+        except Exception as e:
+            raise RuntimeError(f"Failed to load Sequence Transformer from '{model_path}': {e}") from e
+
+        # 5. Load Transformer surprise reference scores for percentile calibration
+        try:
+            df_risk = pd.read_csv(risk_csv)
+            if "transformer_surprise" not in df_risk.columns:
+                raise ValueError(f"'{risk_csv}' is missing required column 'transformer_surprise'.")
+            mask = ~df_risk["insufficient_history"].astype(bool) if "insufficient_history" in df_risk.columns else pd.Series(True, index=df_risk.index)
+            self.tf_reference_surprises = np.sort(df_risk[mask]["transformer_surprise"].dropna().values.astype(np.float64))
+            if self.tf_reference_surprises.size == 0:
+                raise ValueError(f"'{risk_csv}' contains no valid Transformer surprise reference scores.")
+            logger.info(f"Loaded {len(self.tf_reference_surprises)} Transformer surprise calibration scores.")
+        except Exception as e:
+            raise RuntimeError(f"Failed to load Transformer calibration scores from '{risk_csv}': {e}") from e
+
+        # 6. Model metadata domain tracking
         metadata_path = self.model_dir / "model_metadata.json"
         if metadata_path.exists():
             try:
@@ -266,29 +361,31 @@ class RealTimeScorer:
         # 1. Tabular Behavioral Features
         raw_feat_dict = self.feature_extractor.compute_features(history)
 
-        if self.scaler is None or self.if_model is None:
-            # Fallback heuristic if models not yet fit
-            vol = raw_feat_dict.get("total_volume", 0.0)
-            if_pct = float(np.clip(np.log1p(vol) * 10.0, 5.0, 95.0))
-            if_raw = vol
-            top_features = [{"feature": "total_volume", "value": vol, "deviation": 1.0}]
-        else:
-            feat_vec = np.array([raw_feat_dict.get(col, 0.0) for col in self.feature_names], dtype=np.float64).reshape(1, -1)
-            scaled_vec = self.scaler.transform(feat_vec)
-            if_raw = float(-self.if_model.score_samples(scaled_vec)[0])
-            if_pct = self.calibrate_percentile(if_raw, active_if_ref)
+        if self.scaler is None or self.if_model is None or not self.feature_names:
+            raise RuntimeError(
+                "Isolation Forest and StandardScaler are not loaded; "
+                "refusing volume-only fallback scoring."
+            )
 
-            # Feature Attribution (SHAP-style deviation from mean)
-            deviations = np.abs(scaled_vec[0])
-            top_indices = np.argsort(-deviations)[:3]
-            top_features = [
-                {
-                    "feature": self.feature_names[idx],
-                    "value": float(raw_feat_dict.get(self.feature_names[idx], 0.0)),
-                    "z_score": float(scaled_vec[0][idx])
-                }
-                for idx in top_indices
-            ]
+        feat_df = pd.DataFrame(
+            [{col: float(raw_feat_dict.get(col, 0.0)) for col in self.feature_names}],
+            columns=self.feature_names
+        )
+        scaled_vec = self.scaler.transform(feat_df)
+        if_raw = float(-self.if_model.score_samples(scaled_vec)[0])
+        if_pct = self.calibrate_percentile(if_raw, active_if_ref)
+
+        # Feature Attribution (SHAP-style deviation from mean)
+        deviations = np.abs(scaled_vec[0])
+        top_indices = np.argsort(-deviations)[:3]
+        top_features = [
+            {
+                "feature": self.feature_names[idx],
+                "value": float(raw_feat_dict.get(self.feature_names[idx], 0.0)),
+                "z_score": float(scaled_vec[0][idx])
+            }
+            for idx in top_indices
+        ]
 
         # Check for temporal drift against training date bounds
         temporal_drift_warning = False

@@ -19,6 +19,8 @@ from decrypt.storage.database import Base
 from decrypt.storage.repository import TransactionRepository
 from decrypt.pipeline.incremental import EntityStateManager, IncrementalFeatureExtractor
 from decrypt.pipeline.realtime_scorer import RealTimeScorer
+from decrypt.features import extract_all_features
+from decrypt.models import AnomalyDetector
 from decrypt.sequence import SequenceAnomalyDetector
 
 
@@ -133,25 +135,62 @@ def test_realtime_scorer_short_history_vs_full():
     assert len(res_full["top_features"]) > 0
 
 
-def test_realtime_scorer_loads_sequence_bins(tmp_path):
-    """Verify RealTimeScorer loads amt_edges/dt_edges saved by SequenceAnomalyDetector."""
-    base = pd.Timestamp("2024-01-01T00:00:00Z")
+def _fit_minimal_artifacts(tmp_path, epochs: int = 1):
+    """Fits and persists minimal valid 28-feature IF + Transformer artifacts in tmp_path."""
+    base_weekday = pd.Timestamp("2024-01-01T00:00:00Z")  # Monday
+    base_weekend = pd.Timestamp("2024-01-06T00:00:00Z")  # Saturday
     rows = []
+    irregular_mins = [0, 5, 180, 182, 400, 410, 720, 725]
     for addr_idx in range(12):
-        for tx_idx in range(6):
+        n_tx = 5 + (addr_idx % 4)  # 5..8 events for count/interaction variance
+        start_ts = base_weekend if addr_idx >= 6 else base_weekday
+        for tx_idx in range(n_tx):
+            ts = (
+                start_ts + pd.Timedelta(minutes=irregular_mins[tx_idx])
+                if addr_idx % 2 == 1
+                else start_ts + pd.Timedelta(hours=addr_idx * 10 + tx_idx)
+            )
+            if addr_idx < 6:
+                tx_type = 1 if tx_idx % 2 == 0 else -1
+            else:
+                tx_type = -1 if tx_idx == 0 else 1
+            amt = float((tx_idx + 1) * (addr_idx + 1))
+            if addr_idx == 0 and tx_idx == n_tx - 1:
+                amt *= 10.0  # triggers large_transaction_ratio > 0
+            if addr_idx == 3:
+                amt = 25.0  # constant amount -> modal_amount_share = 1.0
             rows.append({
                 "address_id": f"addr_{addr_idx}",
-                "timestamp": base + pd.Timedelta(hours=addr_idx * 10 + tx_idx),
-                "amount": float((tx_idx + 1) * (addr_idx + 1)) * (1.0 if tx_idx % 2 == 0 else -0.5),
-                "type": 1 if tx_idx % 2 == 0 else -1,
+                "hash": f"h_{addr_idx}_{tx_idx}",
+                "timestamp": ts,
+                "amount": amt * (1.0 if tx_type == 1 else -1.0),
+                "type": tx_type,
             })
     df = pd.DataFrame(rows)
 
-    seq_detector = SequenceAnomalyDetector(Config(epochs=1, seed=42))
+    cfg = Config(epochs=epochs, seed=42)
+    features, _ = extract_all_features(df, cfg)
+    detector = AnomalyDetector(cfg)
+    detector.detect_anomalies(features)
+    detector.save_if_artifacts(tmp_path)
+
+    seq_detector = SequenceAnomalyDetector(cfg)
     fit_res = seq_detector.fit(df, outdir=tmp_path)
     assert fit_res["trained"] is True
+    tf_scores_df, _, _ = seq_detector.score_addresses(df)
+    tf_scores_df.to_csv(tmp_path / "risk_scores.csv", index_label="address")
+    return seq_detector
+
+
+def test_realtime_scorer_loads_sequence_bins(tmp_path):
+    """Verify RealTimeScorer loads fitted IF/scaler and amt_edges/dt_edges saved during training."""
+    seq_detector = _fit_minimal_artifacts(tmp_path, epochs=1)
 
     scorer = RealTimeScorer(model_dir=tmp_path)
+    assert scorer.if_model is not None
+    assert scorer.scaler is not None
+    assert len(scorer.feature_names) == 28
+    assert len(scorer.if_reference_scores) > 0
     assert scorer.tf_model is not None
     assert len(scorer.amount_bins) == len(seq_detector.amt_edges)
     assert len(scorer.dt_bins) == len(seq_detector.dt_edges)
@@ -167,3 +206,80 @@ def test_realtime_scorer_fails_loudly_on_missing_bin_keys(tmp_path):
     )
     with pytest.raises(KeyError, match="amt_edges"):
         RealTimeScorer(model_dir=tmp_path)
+
+
+def test_realtime_scorer_fails_loudly_when_if_artifacts_missing_or_mismatched(tmp_path):
+    """Verify missing or schema-mismatched IF artifacts raise a clear error instead of fallback."""
+    _fit_minimal_artifacts(tmp_path, epochs=1)
+    if_path = tmp_path / "if_artifacts.joblib"
+
+    # 1. Missing IF artifact file
+    if_path.unlink()
+    with pytest.raises(FileNotFoundError, match="if_artifacts.joblib"):
+        RealTimeScorer(model_dir=tmp_path)
+
+    # 2. Schema-mismatched IF artifact (wrong feature list)
+    import joblib
+    _fit_minimal_artifacts(tmp_path, epochs=1)
+    bundle = joblib.load(if_path)
+    bundle["feature_names"] = bundle["feature_names"][:-1]
+    joblib.dump(bundle, if_path)
+    with pytest.raises(ValueError, match="Feature schema mismatch"):
+        RealTimeScorer(model_dir=tmp_path)
+
+
+def test_fitted_if_loaded_and_same_volume_different_behavior_diverges():
+    """Verify trained IF/scaler is loaded and differentiates identical-volume wallets with distinct behavior."""
+    scorer = RealTimeScorer()
+    assert scorer.if_model is not None
+    assert scorer.scaler is not None
+    assert len(scorer.feature_names) == 28
+
+    base = datetime(2013, 6, 1, 12, 0, tzinfo=timezone.utc)
+
+    # Wallet A: steady uniform deposits every hour (total volume = 100.0 BTC)
+    wallet_steady = [
+        UnifiedTransaction(
+            transaction_id=f"tx_sv_a_{i}",
+            source=TransactionSource.CRYPTO_BITCOIN,
+            network=NetworkType.BITCOIN,
+            entity_id="wallet_same_vol_steady",
+            transaction_hash=f"ha_{i}",
+            timestamp=base + timedelta(hours=i),
+            transaction_type=TransactionType.DEPOSIT,
+            amount=Decimal("10.0"),
+            asset="BTC",
+        )
+        for i in range(10)
+    ]
+
+    # Wallet B: identical 100.0 BTC total volume & 10 txs, but rapid alternating pass-through after dormancy
+    offsets_minutes = [0, 500, 501, 502, 503, 504, 505, 506, 507, 540]
+    amounts_b = ["10.0", "10.0", "10.0", "10.0", "10.0", "10.0", "10.0", "10.0", "10.0", "10.0"]
+    types_b = [
+        TransactionType.DEPOSIT if i % 2 == 0 else TransactionType.WITHDRAWAL
+        for i in range(10)
+    ]
+    wallet_alt = [
+        UnifiedTransaction(
+            transaction_id=f"tx_sv_b_{i}",
+            source=TransactionSource.CRYPTO_BITCOIN,
+            network=NetworkType.BITCOIN,
+            entity_id="wallet_same_vol_alt",
+            transaction_hash=f"hb_{i}",
+            timestamp=base + timedelta(minutes=offsets_minutes[i]),
+            transaction_type=types_b[i],
+            amount=Decimal(amounts_b[i]),
+            asset="BTC",
+        )
+        for i in range(10)
+    ]
+
+    res_steady = scorer.score_entity("wallet_same_vol_steady", wallet_steady)
+    res_alt = scorer.score_entity("wallet_same_vol_alt", wallet_alt)
+
+    assert res_steady["status"] == "success"
+    assert res_alt["status"] == "success"
+    assert res_steady["if_risk_score"] != res_alt["if_risk_score"]
+    assert all("z_score" in f for f in res_steady["top_features"])
+    assert all("z_score" in f for f in res_alt["top_features"])

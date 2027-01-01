@@ -26,13 +26,27 @@ $PYTHON_BIN -m pip install --no-cache-dir --index-url https://download.pytorch.o
 echo "[DeCrypt] Installing dependencies from requirements.txt..."
 $PYTHON_BIN -m pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
 
-# 2. Train the model if output/transformer_model.pt is missing
-if [ ! -f "output/transformer_model.pt" ]; then
-  echo "[DeCrypt] output/transformer_model.pt not found. Training baseline model on data/bitcoin_transactions.csv..."
+# 2. Train model artifacts if any required artifact is missing
+REQUIRED_ARTIFACTS=(
+  "output/transformer_model.pt"
+  "output/transformer_bins.json"
+  "output/if_artifacts.joblib"
+  "output/risk_scores.csv"
+)
+MISSING_ARTIFACT=0
+for artifact in "${REQUIRED_ARTIFACTS[@]}"; do
+  if [ ! -f "$artifact" ]; then
+    echo "[DeCrypt] Missing required model artifact: $artifact"
+    MISSING_ARTIFACT=1
+  fi
+done
+
+if [ "$MISSING_ARTIFACT" -eq 1 ]; then
+  echo "[DeCrypt] Retraining baseline model artifacts on data/bitcoin_transactions.csv..."
   mkdir -p output
   $PYTHON_BIN -m decrypt.main --data data/bitcoin_transactions.csv --outdir output
 else
-  echo "[DeCrypt] Found existing output/transformer_model.pt; skipping training."
+  echo "[DeCrypt] Found all required model artifacts in output/; skipping training."
 fi
 
 # 3. Ensure fail-closed API authentication is configured for this demo session
