@@ -171,16 +171,24 @@ class PlaidAdapter(BaseProviderAdapter):
         self,
         headers: Dict[str, str],
         body_bytes: bytes,
-        expected_secret: Optional[str] = None
+        client_id: Optional[str] = None,
+        secret: Optional[str] = None,
+        base_url: Optional[str] = None,
     ) -> bool:
         """
-        Verifies Plaid webhook authenticity via cryptographic HMAC-SHA256 signature verification.
-        Fails closed when no secret is configured or the signature is missing/invalid.
+        Verifies Plaid webhook authenticity using Plaid's documented ES256 JWT +
+        `/webhook_verification_key/get` flow. Fails closed if credentials are missing.
         """
-        secret = expected_secret if expected_secret is not None else (
-            self.webhook_secret or os.getenv("PLAID_WEBHOOK_SECRET")
+        cid = client_id if client_id is not None else (self.client_id or os.getenv("PLAID_CLIENT_ID"))
+        sec = secret if secret is not None else (self.secret or os.getenv("PLAID_SECRET"))
+        url = base_url if base_url is not None else self.base_url
+        return verify_plaid_webhook(
+            headers=headers,
+            body_bytes=body_bytes,
+            client_id=cid,
+            secret=sec,
+            base_url=url,
         )
-        return verify_plaid_webhook(headers, body_bytes, expected_token=secret)
 
     def _mock_transactions_sync(self, cursor: Optional[str] = None) -> Tuple[List[UnifiedTransaction], Optional[str], bool]:
         """

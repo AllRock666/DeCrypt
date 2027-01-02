@@ -294,11 +294,25 @@ class RealTimeScorer:
     def calibrate_percentile(self, score: float, reference_scores: np.ndarray) -> float:
         """
         Maps a continuous score into a calibrated percentile rank [0.0, 100.0]
-        against empirical reference distribution, avoiding single-item rankdata distortion.
+        against a sorted empirical reference distribution, matching
+        `AnomalyDetector.detect_anomalies` (`scipy.stats.rankdata(..., method='average')`
+        scaled as `(rank - 1) / (N - 1) * 100`) on ties and reference points.
         """
-        if len(reference_scores) == 0:
+        n = len(reference_scores)
+        if n == 0:
             return float(np.clip(score * 10.0, 0.0, 100.0))
-        pct = float(np.searchsorted(reference_scores, score, side="right") / len(reference_scores) * 100.0)
+        if n == 1:
+            return 50.0
+
+        left = int(np.searchsorted(reference_scores, score, side="left"))
+        right = int(np.searchsorted(reference_scores, score, side="right"))
+        if right > left:
+            # Matches average 1-based rank: ((left + 1) + right) / 2.0
+            avg_rank = (left + 1 + right) / 2.0
+            pct = (avg_rank - 1.0) / float(n - 1) * 100.0
+        else:
+            # Continuous midpoint rank between reference_scores[left - 1] and reference_scores[left]
+            pct = (left - 0.5) / float(n - 1) * 100.0
         return float(np.clip(pct, 0.0, 100.0))
 
     def score_entity(

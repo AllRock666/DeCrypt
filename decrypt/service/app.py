@@ -333,16 +333,29 @@ async def handle_plaid_webhook(
     body_bytes = await request.body()
     headers = dict(request.headers)
 
-    plaid_secret = os.getenv("PLAID_WEBHOOK_SECRET") or plaid_adapter.webhook_secret
-    if not plaid_secret:
+    plaid_client_id = os.getenv("PLAID_CLIENT_ID") or plaid_adapter.client_id
+    plaid_secret = os.getenv("PLAID_SECRET") or plaid_adapter.secret
+    if not plaid_client_id or not plaid_secret:
         metrics.record_webhook(verified=False)
-        logger.warning("Plaid webhook rejected: PLAID_WEBHOOK_SECRET is not configured.")
-        raise HTTPException(status_code=503, detail="Plaid webhook secret is not configured.")
+        logger.warning("Plaid webhook rejected: PLAID_CLIENT_ID or PLAID_SECRET is not configured.")
+        raise HTTPException(
+            status_code=503,
+            detail="Plaid API credentials (PLAID_CLIENT_ID / PLAID_SECRET) are not configured.",
+        )
 
-    verified = plaid_adapter.verify_webhook(headers, body_bytes, expected_secret=plaid_secret)
+    plaid_env = os.getenv("PLAID_ENV") or plaid_adapter.environment or "sandbox"
+    plaid_base_url = f"https://{plaid_env}.plaid.com"
+
+    verified = plaid_adapter.verify_webhook(
+        headers,
+        body_bytes,
+        client_id=plaid_client_id,
+        secret=plaid_secret,
+        base_url=plaid_base_url,
+    )
     metrics.record_webhook(verified=verified)
     if not verified:
-        logger.warning("Plaid webhook signature verification failed.")
+        logger.warning("Plaid webhook ES256 JWT verification failed.")
         raise HTTPException(status_code=401, detail="Unauthorized webhook.")
 
     try:

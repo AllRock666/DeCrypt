@@ -231,69 +231,188 @@ def test_alchemy_webhook_endpoint(client, monkeypatch):
     assert r_ok.json()["transfers_processed"] == 1
 
 
-def test_plaid_webhook_endpoint(client, monkeypatch):
-    """Verify /webhooks/plaid fails closed without secret, verifies HMAC signature, and rejects dummy headers."""
+def _b64url_encode(data: bytes) -> str:
+    import base64
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _sign_plaid_es256_jwt(private_key, kid: str, claims: dict, alg: str = "ES256") -> str:
     import json
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+
+    header_b64 = _b64url_encode(
+        json.dumps({"alg": alg, "kid": kid, "typ": "JWT"}, separators=(",", ":")).encode("utf-8")
+    )
+    payload_b64 = _b64url_encode(
+        json.dumps(claims, separators=(",", ":")).encode("utf-8")
+    )
+    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+    der_sig = private_key.sign(signing_input, ec.ECDSA(hashes.SHA256()))
+    r_val, s_val = decode_dss_signature(der_sig)
+    raw_sig = r_val.to_bytes(32, "big") + s_val.to_bytes(32, "big")
+    return f"{header_b64}.{payload_b64}.{_b64url_encode(raw_sig)}"
+
+
+def test_plaid_webhook_endpoint(client, monkeypatch):
+    """
+    Verify /webhooks/plaid enforces Plaid's ES256 JWT verification flow:
+      - Rejects missing PLAID_CLIENT_ID / PLAID_SECRET (503)
+      - Fetches JWK by kid from /webhook_verification_key/get
+      - Requires alg=ES256 and valid ECDSA P-256 signature
+      - Rejects stale iat (> 5 minutes old)
+      - Rejects body modifications via request_body_sha256
+      - Accepts valid signed webhook
+    """
+    import json
+    import time
+    from types import SimpleNamespace
+    from cryptography.hazmat.primitives.asymmetric import ec
 
     payload = {
         "webhook_type": "TRANSACTIONS",
         "webhook_code": "SYNC_UPDATES_AVAILABLE",
         "item_id": "item_sandbox_test_id",
         "initial_update_complete": True,
-        "historical_update_complete": True
+        "historical_update_complete": True,
     }
     raw_body = json.dumps(payload).encode("utf-8")
+    body_sha256 = hashlib.sha256(raw_body).hexdigest()
 
-    # 1. Fail closed when PLAID_WEBHOOK_SECRET is not configured (even with dummy header)
-    monkeypatch.delenv("PLAID_WEBHOOK_SECRET", raising=False)
-    r_unconfigured = client.post(
+    # Generate ephemeral ES256 keypair and build JWK
+    priv_key = ec.generate_private_key(ec.SECP256R1())
+    other_priv_key = ec.generate_private_key(ec.SECP256R1())
+    pub_nums = priv_key.public_key().public_numbers()
+    jwk = {
+        "alg": "ES256",
+        "crv": "P-256",
+        "kty": "EC",
+        "use": "sig",
+        "kid": "plaid-test-kid-1",
+        "expired_at": None,
+        "x": _b64url_encode(pub_nums.x.to_bytes(32, "big")),
+        "y": _b64url_encode(pub_nums.y.to_bytes(32, "big")),
+    }
+
+    key_calls = []
+
+    def fake_httpx_post(url, json=None, timeout=10.0, **kwargs):
+        key_calls.append({"url": url, "json": json})
+        req_kid = (json or {}).get("key_id")
+        if url == "https://sandbox.plaid.com/webhook_verification_key/get" and req_kid == "plaid-test-kid-1":
+            return SimpleNamespace(status_code=200, json=lambda: {"key": jwk, "request_id": "req_1"})
+        if url == "https://sandbox.plaid.com/webhook_verification_key/get" and req_kid == "expired-kid":
+            expired_jwk = {**jwk, "kid": "expired-kid", "expired_at": int(time.time()) - 10}
+            return SimpleNamespace(status_code=200, json=lambda: {"key": expired_jwk, "request_id": "req_2"})
+        return SimpleNamespace(status_code=404, json=lambda: {"error": "not_found"})
+
+    monkeypatch.setattr("decrypt.security.verification.httpx.post", fake_httpx_post)
+
+    # 1. Missing Plaid credentials -> reject (503)
+    monkeypatch.delenv("PLAID_CLIENT_ID", raising=False)
+    monkeypatch.delenv("PLAID_SECRET", raising=False)
+    now = int(time.time())
+    valid_jwt = _sign_plaid_es256_jwt(
+        priv_key,
+        "plaid-test-kid-1",
+        {"iat": now, "request_body_sha256": body_sha256},
+    )
+    r_no_creds = client.post(
         "/webhooks/plaid",
         content=raw_body,
-        headers={"Content-Type": "application/json", "Plaid-Verification": "dummy-header-presence"}
+        headers={"Content-Type": "application/json", "Plaid-Verification": valid_jwt},
     )
-    assert r_unconfigured.status_code == 503
+    assert r_no_creds.status_code == 503
 
-    # 2. Reject missing or bogus signature when secret IS configured
-    secret = "plaid-test-hmac-secret"
-    monkeypatch.setenv("PLAID_WEBHOOK_SECRET", secret)
+    # Configure Plaid credentials
+    monkeypatch.setenv("PLAID_CLIENT_ID", "test-plaid-client-id")
+    monkeypatch.setenv("PLAID_SECRET", "test-plaid-secret")
+    monkeypatch.setenv("PLAID_ENV", "sandbox")
 
+    # 2. Missing Plaid-Verification header -> 401
     r_missing = client.post(
         "/webhooks/plaid",
         content=raw_body,
-        headers={"Content-Type": "application/json"}
+        headers={"Content-Type": "application/json"},
     )
     assert r_missing.status_code == 401
 
-    # Mere header presence must NOT bypass signature verification
-    r_dummy = client.post(
+    # 3. Wrong alg (HS256 instead of ES256) -> 401
+    hs_jwt = _sign_plaid_es256_jwt(
+        priv_key,
+        "plaid-test-kid-1",
+        {"iat": now, "request_body_sha256": body_sha256},
+        alg="HS256",
+    )
+    r_wrong_alg = client.post(
         "/webhooks/plaid",
         content=raw_body,
-        headers={"Content-Type": "application/json", "Plaid-Verification": "not-a-valid-hmac"}
+        headers={"Content-Type": "application/json", "Plaid-Verification": hs_jwt},
     )
-    assert r_dummy.status_code == 401
+    assert r_wrong_alg.status_code == 401
 
-    # Raw secret in X-Plaid-Webhook-Secret without valid cryptographic signature must NOT pass
-    r_legacy_secret_header = client.post(
+    # 4. Bad signature (signed with wrong private key) -> 401
+    bad_sig_jwt = _sign_plaid_es256_jwt(
+        other_priv_key,
+        "plaid-test-kid-1",
+        {"iat": now, "request_body_sha256": body_sha256},
+    )
+    r_bad_sig = client.post(
         "/webhooks/plaid",
         content=raw_body,
-        headers={"Content-Type": "application/json", "X-Plaid-Webhook-Secret": secret}
+        headers={"Content-Type": "application/json", "Plaid-Verification": bad_sig_jwt},
     )
-    assert r_legacy_secret_header.status_code == 401
+    assert r_bad_sig.status_code == 401
 
-    # 3. Accept valid HMAC-SHA256 signature over raw request body
-    valid_sig = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    # 5. Stale token (iat > 5 minutes old) -> 401
+    old_jwt = _sign_plaid_es256_jwt(
+        priv_key,
+        "plaid-test-kid-1",
+        {"iat": now - 305, "request_body_sha256": body_sha256},
+    )
+    r_old = client.post(
+        "/webhooks/plaid",
+        content=raw_body,
+        headers={"Content-Type": "application/json", "Plaid-Verification": old_jwt},
+    )
+    assert r_old.status_code == 401
+
+    # 6. Altered request body (request_body_sha256 mismatch) -> 401
+    altered_body = json.dumps({**payload, "item_id": "tampered_item"}).encode("utf-8")
+    r_altered = client.post(
+        "/webhooks/plaid",
+        content=altered_body,
+        headers={"Content-Type": "application/json", "Plaid-Verification": valid_jwt},
+    )
+    assert r_altered.status_code == 401
+
+    # 7. Expired key returned by key endpoint -> 401
+    expired_jwt = _sign_plaid_es256_jwt(
+        priv_key,
+        "expired-kid",
+        {"iat": now, "request_body_sha256": body_sha256},
+    )
+    r_expired_key = client.post(
+        "/webhooks/plaid",
+        content=raw_body,
+        headers={"Content-Type": "application/json", "Plaid-Verification": expired_jwt},
+    )
+    assert r_expired_key.status_code == 401
+
+    # 8. Valid ES256 JWT + matching SHA-256 + fresh iat -> 200
+    key_calls.clear()
     r_ok = client.post(
         "/webhooks/plaid",
         content=raw_body,
-        headers={"Content-Type": "application/json", "Plaid-Verification": valid_sig}
+        headers={"Content-Type": "application/json", "Plaid-Verification": valid_jwt},
     )
     assert r_ok.status_code == 200
     assert r_ok.json()["webhook_code"] == "SYNC_UPDATES_AVAILABLE"
-
-    # Also accept X-Plaid-Signature with sha256= prefix
-    r_ok_prefixed = client.post(
-        "/webhooks/plaid",
-        content=raw_body,
-        headers={"Content-Type": "application/json", "X-Plaid-Signature": f"sha256={valid_sig}"}
-    )
-    assert r_ok_prefixed.status_code == 200
+    assert len(key_calls) == 1
+    assert key_calls[0]["url"] == "https://sandbox.plaid.com/webhook_verification_key/get"
+    assert key_calls[0]["json"] == {
+        "client_id": "test-plaid-client-id",
+        "secret": "test-plaid-secret",
+        "key_id": "plaid-test-kid-1",
+    }
